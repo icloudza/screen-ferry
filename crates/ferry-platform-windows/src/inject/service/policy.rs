@@ -131,9 +131,16 @@ fn value_name(user: &str, peer: Fingerprint) -> Result<String> {
 fn open(segments: &[&str], write: bool, create: bool) -> Result<Option<Key>> {
     let mut parent = HKEY_LOCAL_MACHINE;
     let mut keys = Vec::new();
-    for &segment in segments {
+    for (index, &segment) in segments.iter().enumerate() {
         let mut key = HKEY::default();
-        let rights = KEY_READ | KEY_WOW64_64KEY | if write { KEY_WRITE } else { REG_SAM_FLAGS(0) };
+        let mut rights = KEY_READ | KEY_WOW64_64KEY;
+        // 只在授权项写值。即使已提升，HKLM\SOFTWARE 也可能拒绝 KEY_SET_VALUE，
+        // 在它下面建立 ScreenFerry 子项只需要 KEY_CREATE_SUB_KEY。
+        if write && index + 1 == segments.len() {
+            rights |= KEY_SET_VALUE;
+        } else if create {
+            rights |= KEY_CREATE_SUB_KEY;
+        }
         // SAFETY: 各分量固定或经 SID 校验；OPEN_LINK 打开链接本身，不跟随注册表符号链接。
         let result = unsafe {
             RegOpenKeyExW(

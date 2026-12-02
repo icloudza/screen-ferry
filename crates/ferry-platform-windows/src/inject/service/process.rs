@@ -53,11 +53,7 @@ impl AgentProcess {
         }
         .map_err(|e| os("绑定输入代理生命周期", e))?;
 
-        // 用户只能查询代理令牌以验证 SYSTEM 身份，不能复制、修改或冒充令牌。
-        let token_acl =
-            Descriptor::from_sddl(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0008;;;{user})"))?;
-        let token_attributes = token_acl.attributes(false);
-        let token = session_token(session, &token_attributes)?;
+        let token = session_token(session)?;
         let process_acl = Descriptor::from_sddl(&format!(
             "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00101000;;;{user})"
         ))?;
@@ -128,7 +124,7 @@ impl Drop for AgentProcess {
     }
 }
 
-fn session_token(session: u32, attributes: &SECURITY_ATTRIBUTES) -> Result<Handle> {
+fn session_token(session: u32) -> Result<Handle> {
     let mut source = HANDLE::default();
     let mut copied = HANDLE::default();
     // SAFETY: 仅 SYSTEM 服务可走到此处。复制自身令牌，不借用其他进程；所有句柄有唯一所有者。
@@ -143,7 +139,7 @@ fn session_token(session: u32, attributes: &SECURITY_ATTRIBUTES) -> Result<Handl
         DuplicateTokenEx(
             source.0,
             TOKEN_ALL_ACCESS,
-            Some(attributes),
+            None,
             SecurityImpersonation,
             TokenPrimary,
             &mut copied,

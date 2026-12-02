@@ -266,6 +266,14 @@ pub(super) fn validate_acl(
             if header.AceType == 0 {
                 let allowed = &*ace.cast::<ACCESS_ALLOWED_ACE>();
                 let sid = PSID((&allowed.SidStart as *const u32).cast_mut().cast());
+                // HKLM\SOFTWARE 的 CREATOR OWNER 是继承占位符。子项继承后才会换成实际 SID，
+                // 策略路径上的每个子项都独立核验 owner 和 DACL。
+                if kind == Authorization::SE_REGISTRY_KEY
+                    && u32::from(header.AceFlags) & CONTAINER_INHERIT_ACE.0 != 0
+                    && IsWellKnownSid(sid, WinCreatorOwnerSid).as_bool()
+                {
+                    continue;
+                }
                 if allowed.Mask & dangerous != 0 && !trusted(sid)? {
                     return Err(failure("输入服务安装路径对非管理员可写"));
                 }
@@ -337,13 +345,13 @@ pub(super) fn require_system() -> Result<()> {
 
 /// 会话用户查询完成后，代理永久移除除目录遍历外的全部令牌特权。
 /// 服务自己的令牌不受影响；代理不能再启用调试、备份、恢复或 TCB 等特权。
-pub(super) fn drop_agent_privileges() -> Result<()> {
+pub(super) fn restrict_agent_token(user: &str) -> Result<()> {
     let mut token = HANDLE::default();
     // SAFETY: 只修改当前代理自己的主令牌。缓冲区由内核返回并按 TOKEN_PRIVILEGES 对齐。
     unsafe {
         OpenProcessToken(
             GetCurrentProcess(),
-            TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+            TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES | TOKEN_WRITE_DAC,
             &mut token,
         )
         .map_err(|e| os("打开代理权限", e))?;
@@ -386,6 +394,12 @@ pub(super) fn drop_agent_privileges() -> Result<()> {
         }
         AdjustTokenPrivileges(token.0, false, Some(privileges), 0, None, None)
             .map_err(|e| os("移除代理多余特权", e))?;
+        // CreateProcessAsUserW 启动后，后台要核验的是代理实际使用的主令牌。
+        // 仅向本次登录的用户授予 TOKEN_QUERY，用于读取 TokenUser。
+        let descriptor =
+            Descriptor::from_sddl(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0008;;;{user})"))?;
+        SetKernelObjectSecurity(token.0, DACL_SECURITY_INFORMATION, descriptor.raw())
+            .map_err(|e| os("设置输入代理身份查询权限", e))?;
     }
     Ok(())
 }

@@ -6,5 +6,10 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod inject {
+    mod service {
+        mod client;
+    }
+}
 mod keymap;
 mod update;

@@ -14,9 +14,9 @@ use ferry_trust::InputProofVerifier;
 use ferry_types::{InputEvent, Point};
 use windows::Win32::Foundation::{DuplicateHandle, HANDLE};
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
-    DESKTOP_WRITEOBJECTS, GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop,
-    UOI_NAME,
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CREATEWINDOW, DESKTOP_JOURNALPLAYBACK,
+    DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, GetUserObjectInformationW, HDESK, OpenInputDesktop,
+    SetThreadDesktop, UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -35,7 +35,7 @@ pub fn run_agent(parent_pid: u32, stop_handle: usize) -> Result<()> {
         return Err(failure("输入代理不在当前控制台会话"));
     }
     let user = security::session_user(session)?;
-    security::drop_agent_privileges()?;
+    security::restrict_agent_token(&user)?;
     let parent = security::service_parent(parent_pid, &installed)?;
     let mut copied = HANDLE::default();
     // SAFETY: 来源是已核验的 Session 0 SYSTEM 服务；只复制事件的 SYNCHRONIZE 权限。
@@ -279,6 +279,7 @@ impl Drop for Desktop {
 }
 
 fn input_desktop() -> Result<(&'static str, Desktop)> {
+    // 显式绑定桌面的线程需要 DESKTOP_JOURNALPLAYBACK 才能调用 SendInput。
     // SAFETY: 仅打开当前输入桌面，不切换用户看到的桌面，不请求创建其他桌面。
     let desktop = Desktop(
         unsafe {
@@ -286,7 +287,10 @@ fn input_desktop() -> Result<(&'static str, Desktop)> {
                 Default::default(),
                 false,
                 DESKTOP_ACCESS_FLAGS(
-                    DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0 | DESKTOP_CREATEWINDOW.0,
+                    DESKTOP_READOBJECTS.0
+                        | DESKTOP_WRITEOBJECTS.0
+                        | DESKTOP_CREATEWINDOW.0
+                        | DESKTOP_JOURNALPLAYBACK.0,
                 ),
             )
         }
