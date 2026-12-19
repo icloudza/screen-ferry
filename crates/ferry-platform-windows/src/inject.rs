@@ -2,10 +2,12 @@
 //!
 //! 绝对移动使用整个虚拟桌面的归一化坐标（0–65535），换算时落在目标像素的中心，避免差一像素。
 //! 键盘用扫描码注入，不受键盘布局和输入法影响。
-//! 光标在对方屏幕上时，本机光标停到一个看不见的位置（见 [`hider`]）。
+//! 光标在对方屏幕上时，本机光标停到一个看不见的位置（见 [`hider`]）；
+//! 回到本机而系统不画光标（没接鼠标）时，临时打开鼠标键让它显示（见 [`mouse_keys`]）。
 
 mod availability;
 pub(crate) mod hider;
+mod mouse_keys;
 mod service;
 
 pub use service::{
@@ -34,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::display::{ensure_dpi_aware, last_error};
 use crate::keymap::{WinKey, win_key};
 use hider::CursorHider;
+use mouse_keys::MouseKeys;
 
 /// 后台是不是以管理员身份运行。这时 Windows 不让普通程序（例如资源管理器）往它的窗口拖放。
 pub fn is_elevated() -> bool {
@@ -45,12 +48,17 @@ pub fn is_elevated() -> bool {
 struct LocalInject {
     /// 第一次需要隐藏光标时才创建。
     hider: Option<CursorHider>,
+    /// 没接鼠标时靠它让光标显示出来。
+    mouse_keys: MouseKeys,
 }
 
 impl LocalInject {
     pub fn new() -> Self {
         ensure_dpi_aware();
-        Self { hider: None }
+        Self {
+            hider: None,
+            mouse_keys: MouseKeys::default(),
+        }
     }
 }
 
@@ -139,13 +147,20 @@ impl InputInject for LocalInject {
     }
 
     fn set_cursor_hidden(&mut self, hidden: bool) -> Result<()> {
+        if hidden {
+            self.mouse_keys.restore();
+        }
         let hider = match &self.hider {
             Some(hider) => hider,
             // 从没藏过，也就不需要再显示。
             None if !hidden => return Ok(()),
             None => self.hider.insert(CursorHider::start()?),
         };
-        hider.set_hidden(hidden)
+        hider.set_hidden(hidden)?;
+        if !hidden {
+            self.mouse_keys.show();
+        }
+        Ok(())
     }
 }
 
